@@ -10,6 +10,8 @@ import com.taskflow.security.JwtAuthenticationFilter;
 import com.taskflow.service.ProjectService;
 import com.taskflow.service.TaskService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -21,6 +23,7 @@ import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -48,7 +51,7 @@ class ReasignarTareaControllerTest {
     @Test
     void reasignar_tareaExistente_devuelve200ConResponsable() throws Exception {
         when(taskService.buscarPorId(1L)).thenReturn(Optional.of(tarea(1L, TaskStatus.TODO)));
-        when(taskService.reasignar(any(Task.class), anyLong()))
+        when(taskService.reasignar(any(Task.class), eq(2L)))
                 .thenReturn(tareaConResponsable(1L, 2L));
 
         mockMvc.perform(patch("/tasks/1/assignee")
@@ -56,6 +59,8 @@ class ReasignarTareaControllerTest {
                         .content("{\"assigneeId\":2}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.assigneeId").value(2));
+
+        verify(taskService).reasignar(any(Task.class), eq(2L));
     }
 
     @Test
@@ -90,6 +95,17 @@ class ReasignarTareaControllerTest {
                         .content("{}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("assigneeId")));
+
+        verify(taskService, never()).reasignar(any(Task.class), anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"assigneeId\":null}", "{\"assigneeId\":0}"})
+    void reasignar_assigneeIdNuloOCero_devuelve400YNoReasigna(String body) throws Exception {
+        mockMvc.perform(patch("/tasks/6/assignee")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest());
 
         verify(taskService, never()).reasignar(any(Task.class), anyLong());
     }

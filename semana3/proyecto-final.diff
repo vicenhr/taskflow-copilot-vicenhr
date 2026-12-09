@@ -76,10 +76,10 @@ index 8739f6a..d5dfd7f 100644
       * solo camino para "cambiar de estado", que además hereda la traducción a 422.
 diff --git a/src/test/java/com/taskflow/slice/ReasignarTareaControllerTest.java b/src/test/java/com/taskflow/slice/ReasignarTareaControllerTest.java
 new file mode 100644
-index 0000000..4641a06
+index 0000000..fc40c83
 --- /dev/null
 +++ b/src/test/java/com/taskflow/slice/ReasignarTareaControllerTest.java
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,129 @@
 +package com.taskflow.slice;
 +
 +import com.taskflow.controller.TaskController;
@@ -92,6 +92,8 @@ index 0000000..4641a06
 +import com.taskflow.service.ProjectService;
 +import com.taskflow.service.TaskService;
 +import org.junit.jupiter.api.Test;
++import org.junit.jupiter.params.ParameterizedTest;
++import org.junit.jupiter.params.provider.ValueSource;
 +import org.springframework.beans.factory.annotation.Autowired;
 +import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 +import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -103,6 +105,7 @@ index 0000000..4641a06
 +
 +import static org.mockito.ArgumentMatchers.any;
 +import static org.mockito.ArgumentMatchers.anyLong;
++import static org.mockito.ArgumentMatchers.eq;
 +import static org.mockito.Mockito.never;
 +import static org.mockito.Mockito.verify;
 +import static org.mockito.Mockito.when;
@@ -130,7 +133,7 @@ index 0000000..4641a06
 +    @Test
 +    void reasignar_tareaExistente_devuelve200ConResponsable() throws Exception {
 +        when(taskService.buscarPorId(1L)).thenReturn(Optional.of(tarea(1L, TaskStatus.TODO)));
-+        when(taskService.reasignar(any(Task.class), anyLong()))
++        when(taskService.reasignar(any(Task.class), eq(2L)))
 +                .thenReturn(tareaConResponsable(1L, 2L));
 +
 +        mockMvc.perform(patch("/tasks/1/assignee")
@@ -138,6 +141,8 @@ index 0000000..4641a06
 +                        .content("{\"assigneeId\":2}"))
 +                .andExpect(status().isOk())
 +                .andExpect(jsonPath("$.assigneeId").value(2));
++
++        verify(taskService).reasignar(any(Task.class), eq(2L));
 +    }
 +
 +    @Test
@@ -172,6 +177,17 @@ index 0000000..4641a06
 +                        .content("{}"))
 +                .andExpect(status().isBadRequest())
 +                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("assigneeId")));
++
++        verify(taskService, never()).reasignar(any(Task.class), anyLong());
++    }
++
++    @ParameterizedTest
++    @ValueSource(strings = {"{\"assigneeId\":null}", "{\"assigneeId\":0}"})
++    void reasignar_assigneeIdNuloOCero_devuelve400YNoReasigna(String body) throws Exception {
++        mockMvc.perform(patch("/tasks/6/assignee")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content(body))
++                .andExpect(status().isBadRequest());
 +
 +        verify(taskService, never()).reasignar(any(Task.class), anyLong());
 +    }
