@@ -1,0 +1,449 @@
+diff --git a/src/main/java/com/taskflow/controller/ProjectController.java b/src/main/java/com/taskflow/controller/ProjectController.java
+index bef609e..6792262 100644
+--- a/src/main/java/com/taskflow/controller/ProjectController.java
++++ b/src/main/java/com/taskflow/controller/ProjectController.java
+@@ -2,6 +2,7 @@ package com.taskflow.controller;
+ 
+ import com.taskflow.dto.ProjectRequest;
+ import com.taskflow.dto.ProjectResponse;
++import com.taskflow.dto.ProjectSummaryResponse;
+ import com.taskflow.dto.TaskResponse;
+ import com.taskflow.exception.ProjectNotFoundException;
+ import com.taskflow.mapper.ProjectMapper;
+@@ -66,6 +67,16 @@ public class ProjectController {
+         return ProjectMapper.aResponse(proyecto);
+     }
+ 
++    /** GET /projects/{id}/summary — resumen de tareas; 404 uniforme si no existe el proyecto. */
++    @Operation(summary = "Resume las tareas de un proyecto",
++            description = "Devuelve el total, el conteo por estado y las tareas vencidas; 404 si el proyecto no existe.")
++    @GetMapping("/projects/{id}/summary")
++    public ProjectSummaryResponse getProjectSummary(@PathVariable("id") Long id) {
++        Project proyecto = projectService.buscarPorId(id)
++                .orElseThrow(() -> new ProjectNotFoundException(id));
++        return projectService.resumir(proyecto);
++    }
++
+     /**
+      * GET /projects/{id}/tasks — las tareas de un proyecto como TaskResponse. Distinción clave:
+      * proyecto inexistente -> 404 (orElseThrow); proyecto sin tareas -> 200 con []. El filtro
+diff --git a/src/main/java/com/taskflow/dto/ProjectSummaryResponse.java b/src/main/java/com/taskflow/dto/ProjectSummaryResponse.java
+new file mode 100644
+index 0000000..38c95ac
+--- /dev/null
++++ b/src/main/java/com/taskflow/dto/ProjectSummaryResponse.java
+@@ -0,0 +1,14 @@
++package com.taskflow.dto;
++
++import com.taskflow.model.TaskStatus;
++
++import java.util.Map;
++
++public record ProjectSummaryResponse(
++        Long projectId,
++        String projectName,
++        long totalTasks,
++        Map<TaskStatus, Long> byStatus,
++        long overdue
++) {
++}
+diff --git a/src/main/java/com/taskflow/mapper/ProjectMapper.java b/src/main/java/com/taskflow/mapper/ProjectMapper.java
+index 38f44a0..d28bf42 100644
+--- a/src/main/java/com/taskflow/mapper/ProjectMapper.java
++++ b/src/main/java/com/taskflow/mapper/ProjectMapper.java
+@@ -1,7 +1,11 @@
+ package com.taskflow.mapper;
+ 
+ import com.taskflow.dto.ProjectResponse;
++import com.taskflow.dto.ProjectSummaryResponse;
+ import com.taskflow.model.Project;
++import com.taskflow.model.TaskStatus;
++
++import java.util.Map;
+ 
+ /**
+  * ProjectMapper — puente DTO &lt;-&gt; dominio del lado Project. Estático, a mano, sin MapStruct.
+@@ -21,4 +25,10 @@ public final class ProjectMapper {
+         return new ProjectResponse(p.getId(), p.getName(), p.getDescription(),
+                 p.getOwnerId(), p.getCreatedAt());
+     }
++
++    /** Conteos calculados por el servicio -> DTO de salida del resumen del proyecto. */
++    public static ProjectSummaryResponse aSummary(Long projectId, String projectName, long totalTasks,
++                                                   Map<TaskStatus, Long> byStatus, long overdue) {
++        return new ProjectSummaryResponse(projectId, projectName, totalTasks, byStatus, overdue);
++    }
+ }
+diff --git a/src/main/java/com/taskflow/service/ProjectService.java b/src/main/java/com/taskflow/service/ProjectService.java
+index b3e9d0f..5757e4f 100644
+--- a/src/main/java/com/taskflow/service/ProjectService.java
++++ b/src/main/java/com/taskflow/service/ProjectService.java
+@@ -1,9 +1,12 @@
+ package com.taskflow.service;
+ 
+ import com.taskflow.dto.ProjectRequest;
++import com.taskflow.dto.ProjectSummaryResponse;
+ import com.taskflow.exception.ProjectNotFoundException;
++import com.taskflow.mapper.ProjectMapper;
+ import com.taskflow.model.Project;
+ import com.taskflow.model.Task;
++import com.taskflow.model.TaskStatus;
+ import com.taskflow.model.User;
+ import com.taskflow.repository.ProjectRepository;
+ import com.taskflow.repository.TaskRepository;
+@@ -12,7 +15,9 @@ import org.springframework.security.core.userdetails.UsernameNotFoundException;
+ import org.springframework.stereotype.Service;
+ 
+ import java.time.LocalDate;
++import java.util.EnumMap;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Optional;
+ 
+ /**
+@@ -60,6 +65,26 @@ public class ProjectService {
+         return taskRepository.findByProjectId(projectId);
+     }
+ 
++    /** Resume las tareas del proyecto, reutilizando la regla de vencimiento de cada tarea. */
++    public ProjectSummaryResponse resumir(Project project) {
++        List<Task> tareas = tareasDe(project.getId());
++        Map<TaskStatus, Long> byStatus = new EnumMap<>(TaskStatus.class);
++        for (TaskStatus status : TaskStatus.values()) {
++            byStatus.put(status, 0L);
++        }
++
++        long overdue = 0;
++        for (Task tarea : tareas) {
++            byStatus.compute(tarea.getStatus(), (status, total) -> total + 1);
++            if (tarea.estaVencida()) {
++                overdue++;
++            }
++        }
++
++        return ProjectMapper.aSummary(
++                project.getId(), project.getName(), tareas.size(), byStatus, overdue);
++    }
++
+     /**
+      * Crea un proyecto (POST): el request trae name y description; el ownerId NO es una constante
+      * — se resuelve del USERNAME AUTENTICADO (el que puso el JWT en el
+diff --git a/src/test/java/com/taskflow/slice/ProjectSummaryControllerTest.java b/src/test/java/com/taskflow/slice/ProjectSummaryControllerTest.java
+new file mode 100644
+index 0000000..c635aac
+--- /dev/null
++++ b/src/test/java/com/taskflow/slice/ProjectSummaryControllerTest.java
+@@ -0,0 +1,68 @@
++package com.taskflow.slice;
++
++import com.taskflow.controller.ProjectController;
++import com.taskflow.dto.ProjectSummaryResponse;
++import com.taskflow.model.Project;
++import com.taskflow.model.TaskStatus;
++import com.taskflow.security.JwtAuthenticationFilter;
++import com.taskflow.service.ProjectService;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
++import org.springframework.test.context.bean.override.mockito.MockitoBean;
++import org.springframework.test.web.servlet.MockMvc;
++
++import java.util.EnumMap;
++import java.util.Map;
++import java.util.Optional;
++
++import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@WebMvcTest(ProjectController.class)
++@AutoConfigureMockMvc(addFilters = false)
++class ProjectSummaryControllerTest {
++
++    @Autowired
++    private MockMvc mockMvc;
++
++    @MockitoBean
++    private ProjectService projectService;
++
++    @MockitoBean
++    private JwtAuthenticationFilter jwtAuthenticationFilter;
++
++    @Test
++    void getProjectSummary_conResumen_devuelve200YJson() throws Exception {
++        Project project = new Project(2L, "App Móvil", "desc", 1L, null);
++        Map<TaskStatus, Long> byStatus = new EnumMap<>(TaskStatus.class);
++        byStatus.put(TaskStatus.TODO, 1L);
++        byStatus.put(TaskStatus.IN_PROGRESS, 2L);
++        byStatus.put(TaskStatus.DONE, 1L);
++        when(projectService.buscarPorId(2L)).thenReturn(Optional.of(project));
++        when(projectService.resumir(project)).thenReturn(
++                new ProjectSummaryResponse(2L, "App Móvil", 4, byStatus, 1));
++
++        mockMvc.perform(get("/projects/2/summary"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.projectId").value(2))
++                .andExpect(jsonPath("$.projectName").value("App Móvil"))
++                .andExpect(jsonPath("$.totalTasks").value(4))
++                .andExpect(jsonPath("$.byStatus.TODO").value(1))
++                .andExpect(jsonPath("$.byStatus.IN_PROGRESS").value(2))
++                .andExpect(jsonPath("$.byStatus.DONE").value(1))
++                .andExpect(jsonPath("$.overdue").value(1));
++    }
++
++    @Test
++    void getProjectSummary_proyectoInexistente_devuelve404Uniforme() throws Exception {
++        when(projectService.buscarPorId(99L)).thenReturn(Optional.empty());
++
++        mockMvc.perform(get("/projects/99/summary"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.status").value(404));
++    }
++}
+diff --git a/src/test/java/com/taskflow/slice/ProjectSummaryEndpointTest.java b/src/test/java/com/taskflow/slice/ProjectSummaryEndpointTest.java
+new file mode 100644
+index 0000000..1574ef3
+--- /dev/null
++++ b/src/test/java/com/taskflow/slice/ProjectSummaryEndpointTest.java
+@@ -0,0 +1,67 @@
++package com.taskflow.slice;
++
++import com.taskflow.controller.ProjectController;
++import com.taskflow.dto.ProjectSummaryResponse;
++import com.taskflow.model.Project;
++import com.taskflow.model.TaskStatus;
++import com.taskflow.security.JwtAuthenticationFilter;
++import com.taskflow.service.ProjectService;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
++import org.springframework.test.context.bean.override.mockito.MockitoBean;
++import org.springframework.test.web.servlet.MockMvc;
++
++import java.util.EnumMap;
++import java.util.Optional;
++
++import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++@WebMvcTest(ProjectController.class)
++@AutoConfigureMockMvc(addFilters = false)
++class ProjectSummaryEndpointTest {
++
++    @Autowired
++    private MockMvc mockMvc;
++
++    @MockitoBean
++    private ProjectService projectService;
++
++    @MockitoBean
++    private JwtAuthenticationFilter jwtAuthenticationFilter;
++
++    @Test
++    void getResumen_proyectoExistente_devuelveCadaCampo() throws Exception {
++        Project project = new Project(2L, "App Móvil", "desc", 1L, null);
++        EnumMap<TaskStatus, Long> byStatus = new EnumMap<>(TaskStatus.class);
++        byStatus.put(TaskStatus.TODO, 1L);
++        byStatus.put(TaskStatus.IN_PROGRESS, 2L);
++        byStatus.put(TaskStatus.DONE, 1L);
++        when(projectService.buscarPorId(2L)).thenReturn(Optional.of(project));
++        when(projectService.resumir(project)).thenReturn(
++                new ProjectSummaryResponse(2L, "App Móvil", 4L, byStatus, 1L));
++
++        mockMvc.perform(get("/projects/2/summary"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.projectId").value(2))
++                .andExpect(jsonPath("$.projectName").value("App Móvil"))
++                .andExpect(jsonPath("$.totalTasks").value(4))
++                .andExpect(jsonPath("$.byStatus.TODO").value(1))
++                .andExpect(jsonPath("$.byStatus.IN_PROGRESS").value(2))
++                .andExpect(jsonPath("$.byStatus.DONE").value(1))
++                .andExpect(jsonPath("$.overdue").value(1));
++    }
++
++    @Test
++    void getResumen_proyectoInexistente_devuelve404() throws Exception {
++        when(projectService.buscarPorId(99L)).thenReturn(Optional.empty());
++
++        mockMvc.perform(get("/projects/99/summary"))
++                .andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.status").value(404));
++    }
++}
+diff --git a/src/test/java/com/taskflow/unit/ProjectServiceTest.java b/src/test/java/com/taskflow/unit/ProjectServiceTest.java
+new file mode 100644
+index 0000000..c1786bd
+--- /dev/null
++++ b/src/test/java/com/taskflow/unit/ProjectServiceTest.java
+@@ -0,0 +1,80 @@
++package com.taskflow.unit;
++
++import com.taskflow.exception.TaskValidationException;
++import com.taskflow.model.Priority;
++import com.taskflow.model.Project;
++import com.taskflow.model.Task;
++import com.taskflow.model.TaskStatus;
++import com.taskflow.repository.ProjectRepository;
++import com.taskflow.repository.TaskRepository;
++import com.taskflow.repository.UserRepository;
++import com.taskflow.service.ProjectService;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.InjectMocks;
++import org.mockito.Mock;
++import org.mockito.junit.jupiter.MockitoExtension;
++
++import java.time.LocalDate;
++import java.util.List;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.mockito.Mockito.when;
++
++@ExtendWith(MockitoExtension.class)
++class ProjectServiceTest {
++
++    @Mock
++    private ProjectRepository projectRepository;
++
++    @Mock
++    private TaskRepository taskRepository;
++
++    @Mock
++    private UserRepository userRepository;
++
++    @InjectMocks
++    private ProjectService service;
++
++    @Test
++    void resumir_cuentaEstadosYTareasVencidas() {
++        Project project = new Project(2L, "App Móvil", "desc", 1L, null);
++        when(taskRepository.findByProjectId(2L)).thenReturn(List.of(
++                tarea("Una TODO vencida", TaskStatus.TODO, LocalDate.now().minusDays(1)),
++                tarea("Una en curso", TaskStatus.IN_PROGRESS, null),
++                tarea("Una terminada", TaskStatus.DONE, LocalDate.now().minusDays(1))));
++
++        var resumen = service.resumir(project);
++
++        assertThat(resumen.projectId()).isEqualTo(2L);
++        assertThat(resumen.projectName()).isEqualTo("App Móvil");
++        assertThat(resumen.totalTasks()).isEqualTo(3);
++        assertThat(resumen.byStatus()).containsEntry(TaskStatus.TODO, 1L)
++                .containsEntry(TaskStatus.IN_PROGRESS, 1L)
++                .containsEntry(TaskStatus.DONE, 1L);
++        assertThat(resumen.overdue()).isEqualTo(1);
++    }
++
++    @Test
++    void resumir_sinTareas_retornaCerosParaTodosLosEstados() {
++        Project project = new Project(3L, "Sin tareas", "desc", 1L, null);
++        when(taskRepository.findByProjectId(3L)).thenReturn(List.of());
++
++        var resumen = service.resumir(project);
++
++        assertThat(resumen.totalTasks()).isZero();
++        assertThat(resumen.byStatus()).containsOnlyKeys(TaskStatus.values())
++                .containsEntry(TaskStatus.TODO, 0L)
++                .containsEntry(TaskStatus.IN_PROGRESS, 0L)
++                .containsEntry(TaskStatus.DONE, 0L);
++        assertThat(resumen.overdue()).isZero();
++    }
++
++    private Task tarea(String title, TaskStatus status, LocalDate dueDate) {
++        try {
++            return new Task(null, title, "desc", status, Priority.MED, 2L, 1L, dueDate);
++        } catch (TaskValidationException e) {
++            throw new IllegalStateException("dato de prueba inválido", e);
++        }
++    }
++}
+diff --git a/src/test/java/com/taskflow/unit/ProjectSummaryServiceTest.java b/src/test/java/com/taskflow/unit/ProjectSummaryServiceTest.java
+new file mode 100644
+index 0000000..061c1e5
+--- /dev/null
++++ b/src/test/java/com/taskflow/unit/ProjectSummaryServiceTest.java
+@@ -0,0 +1,80 @@
++package com.taskflow.unit;
++
++import com.taskflow.exception.TaskValidationException;
++import com.taskflow.model.Priority;
++import com.taskflow.model.Project;
++import com.taskflow.model.Task;
++import com.taskflow.model.TaskStatus;
++import com.taskflow.repository.ProjectRepository;
++import com.taskflow.repository.TaskRepository;
++import com.taskflow.repository.UserRepository;
++import com.taskflow.service.ProjectService;
++import org.junit.jupiter.api.Test;
++import org.junit.jupiter.api.extension.ExtendWith;
++import org.mockito.InjectMocks;
++import org.mockito.Mock;
++import org.mockito.junit.jupiter.MockitoExtension;
++
++import java.time.LocalDate;
++import java.util.List;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.mockito.Mockito.when;
++
++@ExtendWith(MockitoExtension.class)
++class ProjectSummaryServiceTest {
++
++    @Mock
++    private ProjectRepository projectRepository;
++
++    @Mock
++    private TaskRepository taskRepository;
++
++    @Mock
++    private UserRepository userRepository;
++
++    @InjectMocks
++    private ProjectService service;
++
++    @Test
++    void resumir_cuentaEstadosYTareasVencidas() {
++        Project project = new Project(2L, "App Móvil", "desc", 1L, null);
++        when(taskRepository.findByProjectId(2L)).thenReturn(List.of(
++                tarea(1L, TaskStatus.TODO, LocalDate.now().minusDays(1)),
++                tarea(2L, TaskStatus.TODO, null),
++                tarea(3L, TaskStatus.IN_PROGRESS, null),
++                tarea(4L, TaskStatus.DONE, LocalDate.now().minusDays(1))));
++
++        var resumen = service.resumir(project);
++
++        assertEquals(2L, resumen.projectId());
++        assertEquals("App Móvil", resumen.projectName());
++        assertEquals(4L, resumen.totalTasks());
++        assertEquals(2L, resumen.byStatus().get(TaskStatus.TODO));
++        assertEquals(1L, resumen.byStatus().get(TaskStatus.IN_PROGRESS));
++        assertEquals(1L, resumen.byStatus().get(TaskStatus.DONE));
++        assertEquals(1L, resumen.overdue());
++    }
++
++    @Test
++    void resumir_proyectoSinTareas_devuelveCerosEnTodosLosEstados() {
++        Project project = new Project(3L, "Sin tareas", "desc", 1L, null);
++        when(taskRepository.findByProjectId(3L)).thenReturn(List.of());
++
++        var resumen = service.resumir(project);
++
++        assertEquals(0L, resumen.totalTasks());
++        assertEquals(0L, resumen.byStatus().get(TaskStatus.TODO));
++        assertEquals(0L, resumen.byStatus().get(TaskStatus.IN_PROGRESS));
++        assertEquals(0L, resumen.byStatus().get(TaskStatus.DONE));
++        assertEquals(0L, resumen.overdue());
++    }
++
++    private Task tarea(Long id, TaskStatus status, LocalDate dueDate) {
++        try {
++            return new Task(id, "Tarea " + id, "desc", status, Priority.MED, 2L, 1L, dueDate);
++        } catch (TaskValidationException e) {
++            throw new IllegalStateException("dato de prueba inválido", e);
++        }
++    }
++}
