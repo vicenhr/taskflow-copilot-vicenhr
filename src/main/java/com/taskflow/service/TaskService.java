@@ -87,6 +87,18 @@ public class TaskService {
     }
 
     /**
+     * Cambia el responsable (PATCH): una tarea terminada conserva a quien la terminó.
+     * La tarea ya fue encontrada por el controller; si no está DONE, se guarda el cambio.
+     */
+    public Task reasignar(Task tarea, Long assigneeId) {
+        if (tarea.getStatus() == TaskStatus.DONE) {
+            throw new TaskStateException("No se puede reasignar una tarea terminada.");
+        }
+        tarea.setAssigneeId(assigneeId);
+        return repository.save(tarea);
+    }
+
+    /**
      * Completa una tarea (la pasa a DONE). DELEGA en cambiarStatus(id, DONE): un
      * solo camino para "cambiar de estado", que además hereda la traducción a 422.
      */
