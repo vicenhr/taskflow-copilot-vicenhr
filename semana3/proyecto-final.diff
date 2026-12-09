@@ -74,12 +74,47 @@ index 8739f6a..d5dfd7f 100644
      /**
       * Completa una tarea (la pasa a DONE). DELEGA en cambiarStatus(id, DONE): un
       * solo camino para "cambiar de estado", que además hereda la traducción a 422.
+diff --git a/src/test/java/com/taskflow/integration/ReasignarTareaSecurityTest.java b/src/test/java/com/taskflow/integration/ReasignarTareaSecurityTest.java
+new file mode 100644
+index 0000000..fcd157f
+--- /dev/null
++++ b/src/test/java/com/taskflow/integration/ReasignarTareaSecurityTest.java
+@@ -0,0 +1,29 @@
++package com.taskflow.integration;
++
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.test.context.ActiveProfiles;
++import org.springframework.test.web.servlet.MockMvc;
++
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++/** Verifica que PATCH /tasks/{id}/assignee exige autenticación con la cadena real de seguridad. */
++@SpringBootTest
++@AutoConfigureMockMvc
++@ActiveProfiles("test")
++class ReasignarTareaSecurityTest {
++
++    @Autowired
++    private MockMvc mockMvc;
++
++    @Test
++    void reasignar_sinToken_devuelve401() throws Exception {
++        mockMvc.perform(patch("/tasks/1/assignee")
++                        .contentType("application/json")
++                        .content("{\"assigneeId\":2}"))
++                .andExpect(status().isUnauthorized());
++    }
++}
 diff --git a/src/test/java/com/taskflow/slice/ReasignarTareaControllerTest.java b/src/test/java/com/taskflow/slice/ReasignarTareaControllerTest.java
 new file mode 100644
-index 0000000..fc40c83
+index 0000000..a57f774
 --- /dev/null
 +++ b/src/test/java/com/taskflow/slice/ReasignarTareaControllerTest.java
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,141 @@
 +package com.taskflow.slice;
 +
 +import com.taskflow.controller.TaskController;
@@ -181,13 +216,25 @@ index 0000000..fc40c83
 +        verify(taskService, never()).reasignar(any(Task.class), anyLong());
 +    }
 +
-+    @ParameterizedTest
-+    @ValueSource(strings = {"{\"assigneeId\":null}", "{\"assigneeId\":0}"})
-+    void reasignar_assigneeIdNuloOCero_devuelve400YNoReasigna(String body) throws Exception {
++    @Test
++    void reasignar_assigneeIdNulo_devuelve400YNoReasigna() throws Exception {
 +        mockMvc.perform(patch("/tasks/6/assignee")
 +                        .contentType(MediaType.APPLICATION_JSON)
-+                        .content(body))
-+                .andExpect(status().isBadRequest());
++                        .content("{\"assigneeId\":null}"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("assigneeId")));
++
++        verify(taskService, never()).reasignar(any(Task.class), anyLong());
++    }
++
++    @ParameterizedTest
++    @ValueSource(longs = {0L, -1L})
++    void reasignar_assigneeIdNoPositivo_devuelve400YNoReasigna(long assigneeId) throws Exception {
++        mockMvc.perform(patch("/tasks/6/assignee")
++                        .contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"assigneeId\":" + assigneeId + "}"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("assigneeId")));
 +
 +        verify(taskService, never()).reasignar(any(Task.class), anyLong());
 +    }

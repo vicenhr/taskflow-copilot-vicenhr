@@ -99,13 +99,25 @@ class ReasignarTareaControllerTest {
         verify(taskService, never()).reasignar(any(Task.class), anyLong());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"{\"assigneeId\":null}", "{\"assigneeId\":0}"})
-    void reasignar_assigneeIdNuloOCero_devuelve400YNoReasigna(String body) throws Exception {
+    @Test
+    void reasignar_assigneeIdNulo_devuelve400YNoReasigna() throws Exception {
         mockMvc.perform(patch("/tasks/6/assignee")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(body))
-                .andExpect(status().isBadRequest());
+                        .content("{\"assigneeId\":null}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("assigneeId")));
+
+        verify(taskService, never()).reasignar(any(Task.class), anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0L, -1L})
+    void reasignar_assigneeIdNoPositivo_devuelve400YNoReasigna(long assigneeId) throws Exception {
+        mockMvc.perform(patch("/tasks/6/assignee")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"assigneeId\":" + assigneeId + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("assigneeId")));
 
         verify(taskService, never()).reasignar(any(Task.class), anyLong());
     }
